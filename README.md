@@ -13,6 +13,7 @@ Use an Apple silicon Mac with macOS 15 or later, Xcode Command Line Tools 16.3 o
 ```sh
 git clone https://github.com/cyriltovena/leech.git
 cd leech
+blood pkg fetch
 blood build leech.main --release -o leech
 ./leech "$HOME"
 ```
