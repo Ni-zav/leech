@@ -14,8 +14,8 @@ priv const DATALESS: u32 = 0x4000_0000
 @repr(C) @derive(Copy) priv struct Want {
     groups: u16 = 5
     reserved: u16 = 0
-    /// Returned attributes, error, name, object type, modification time, flags and inode.
-    common: u32 = 0xA204_0409
+    /// Returned attributes, error, name, device, object type, modification time, flags and inode.
+    common: u32 = 0xA204_040B
     volume: u32 = 0
     /// Mount status.
     dir: u32 = 0x4
@@ -43,12 +43,14 @@ priv struct Entry {
     /// Something else is mounted here.
     mounted: bool = false
     flags: u32 = 0
+    device: u32 = 0
     ino: u64 = 0
     links: u32 = 1
     clone_id: u64 = 0
     clones: u32 = 0
     bytes: u64 = 0
     modified: u32 = 0
+    nanos: u32 = 0
 }
 
 /// Decodes the entry at `at`: its length, five words that say which attributes follow, then those
@@ -67,8 +69,13 @@ priv fn entry_at(raw: [u8], at: u64) -> Entry {
         e.name_end = e.name_at + std.bytes.load_u32_le(raw, q + 4).to_u64().saturating_sub(1)
         q += 8
     }
+    if (common & 0x2) != 0 { e.device = std.bytes.load_u32_le(raw, q); q += 4 }
     if (common & 0x8) != 0 { let kind = std.bytes.load_u32_le(raw, q); e.regular = kind == 1; e.dir = kind == 2; q += 4 }
-    if (common & 0x400) != 0 { e.modified = std.num.clamp(std.bytes.load_u64_le(raw, q).to_i64(), 0, 0xFFFF_FFFF).to_u32(); q += 16 }
+    if (common & 0x400) != 0 {
+        e.modified = std.num.clamp(std.bytes.load_u64_le(raw, q).to_i64(), 0, 0xFFFF_FFFF).to_u32()
+        e.nanos = std.bytes.load_u32_le(raw, q + 8)
+        q += 16
+    }
     if (common & 0x4_0000) != 0 { e.flags = std.bytes.load_u32_le(raw, q); q += 4 }
     if (common & 0x200_0000) != 0 { e.ino = std.bytes.load_u64_le(raw, q); q += 8 }
     if (dir & 0x4) != 0 { e.mounted = std.bytes.load_u32_le(raw, q) != 0; q += 4 }
@@ -82,10 +89,11 @@ priv fn entry_at(raw: [u8], at: u64) -> Entry {
 pub const NONE: u32 = 0xFFFF_FFFF
 
 /// A folder to list.
-priv struct Work { id: u32, path: std.bytes.Bytes }
+priv struct Work { id: u32, path: std.bytes.Bytes, identity: FolderId = FolderId {} }
 
 /// One listed folder. Its own entries are `kids[kids_at..kids_end]` and `links[links_at..links_end]`.
 @derive(Copy) priv struct Listed {
+    identity: FolderId = FolderId {}
     id: u32
     /// Bytes of the small files directly in the folder.
     loose: u64
@@ -206,7 +214,7 @@ priv fn Scan.send(s: Scan, mut out: Batch) {
 
 /// Lists one folder into `out` and puts its subfolders on `mine`.
 priv fn Scan.list(s: Scan, job: Work, mut buf: std.bytes.Bytes, mut mine: Vec<Work>, mut out: Batch) needs { std.os.Libc, Folder } {
-    let me = Listed { id: job.id, loose: 0, files: 0, newest: 0, marks: 0, kids_at: out.kids.len().to_u32(), links_at: out.links.len().to_u32() }
+    let me = Listed { id: job.id, identity: job.identity, loose: 0, files: 0, newest: 0, marks: 0, kids_at: out.kids.len().to_u32(), links_at: out.links.len().to_u32() }
     try {
         let dir = std.os.DirFd.open_path_bytes(job.path.view_of(), false)?
         defer std.os.DirFd.close_quiet(move dir)
@@ -228,11 +236,12 @@ priv fn Scan.list(s: Scan, job: Work, mut buf: std.bytes.Bytes, mut mine: Vec<Wo
                     if e.mounted || (e.flags & DATALESS) != 0 { continue }
                     let id = s.next_id.fetch_add(1, .Relaxed)
                     out.add_kid(id, name, true, 0, 0)
+                    let identity = FolderId { device: e.device, ino: e.ino, seconds: e.modified, nanos: e.nanos }
                     let path = std.bytes.Bytes.with_capacity(job.path.len() + name.len + 1)
                     path.push_bytes(job.path.view_of())
                     if path.len() > 1 { path.push_byte('/') }
                     path.push_bytes(name)
-                    mine.push(Work { id, path })
+                    mine.push(Work { id, path, identity })
                     continue
                 }
                 me.files += 1
