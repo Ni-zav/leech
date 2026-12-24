@@ -34,6 +34,8 @@ Worktrees and individual large files are for inspection only. Run Git checks onl
 
 ## Development
 
+See the [Homebrew release guide](docs/homebrew.md) to prepare a cask from a signed app bundle.
+
 ```sh
 blood test
 blood check
